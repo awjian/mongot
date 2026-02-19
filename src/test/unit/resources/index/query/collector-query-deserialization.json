@@ -218,6 +218,30 @@
           }
         }
       }
+    },
+    {
+      "description": "with returnScope count root",
+      "value": {
+        "facet": {
+          "operator": {
+            "text": {
+              "path": "review",
+              "query": "good"
+            }
+          },
+          "facets": {
+            "directorFacet": {
+              "type": "string",
+              "path": "director"
+            }
+          }
+        },
+        "returnStoredSource": true,
+        "returnScope": {
+          "path": "branches.branchCRD",
+          "count": "root"
+        }
+      }
     }
   ],
   "invalid": [

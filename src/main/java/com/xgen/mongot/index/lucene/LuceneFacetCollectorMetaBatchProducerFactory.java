@@ -7,6 +7,7 @@ import com.xgen.mongot.index.lucene.explain.explainers.FacetFeatureExplainer;
 import com.xgen.mongot.index.lucene.explain.timing.ExplainTimings;
 import com.xgen.mongot.index.lucene.explain.tracing.Explain;
 import com.xgen.mongot.index.lucene.field.FieldName;
+import com.xgen.mongot.index.lucene.field.FieldValue;
 import com.xgen.mongot.index.lucene.searcher.LuceneIndexSearcher;
 import com.xgen.mongot.index.query.CollectorQuery;
 import com.xgen.mongot.index.query.InvalidQueryException;
@@ -28,8 +29,12 @@ import org.apache.lucene.facet.Facets;
 import org.apache.lucene.facet.FacetsCollector;
 import org.apache.lucene.facet.sortedset.ConcurrentSortedSetDocValuesFacetCounts;
 import org.apache.lucene.facet.sortedset.SortedSetDocValuesFacetCounts;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.TotalHits;
+import org.apache.lucene.search.join.BitSetProducer;
+import org.apache.lucene.search.join.QueryBitSetProducer;
 
 public class LuceneFacetCollectorMetaBatchProducerFactory {
 
@@ -46,6 +51,8 @@ public class LuceneFacetCollectorMetaBatchProducerFactory {
         topDocs.totalHits.relation == TotalHits.Relation.EQUAL_TO,
         "LuceneFacetCollectorMetaBatchProducer requires an exact count.");
     var returnScopePath = collectorQuery.returnScope().map(ReturnScope::path);
+    boolean deduplicateByRoot =
+        collectorQuery.returnScope().map(ReturnScope::isRootCount).orElse(false);
     switch (collectorQuery.collector()) {
       case FacetCollector facetCollector:
         Map<FacetDefinition.Type, Map<String, FacetDefinition>> typeToFacetToDefinition =
@@ -76,7 +83,8 @@ public class LuceneFacetCollectorMetaBatchProducerFactory {
                 searcherReference,
                 facetsCollector,
                 returnScopePath,
-                concurrentSearchExecutor));
+                concurrentSearchExecutor,
+                deduplicateByRoot));
 
         return new LuceneFacetCollectorMetaBatchProducer(
             topDocs.totalHits.value, bucketProducers, facetCollector);
@@ -114,7 +122,8 @@ public class LuceneFacetCollectorMetaBatchProducerFactory {
       LuceneIndexSearcherReference searcherReference,
       FacetsCollector collector,
       Optional<FieldPath> returnScope,
-      Optional<NamedExecutorService> concurrentSearchExecutor)
+      Optional<NamedExecutorService> concurrentSearchExecutor,
+      boolean deduplicateByRoot)
       throws IOException, InterruptedException, InvalidQueryException {
     var searcher = searcherReference.getIndexSearcher();
     if (definitions.isEmpty()) {
@@ -148,7 +157,8 @@ public class LuceneFacetCollectorMetaBatchProducerFactory {
             searcher,
             collector,
             returnScope,
-            concurrentSearchExecutor);
+            concurrentSearchExecutor,
+            deduplicateByRoot);
 
     List<LuceneMetaBucketProducer> result = new ArrayList<>(stringFacetBucketProducers);
     result.addAll(tokenFacetBucketProducers);
@@ -206,7 +216,8 @@ public class LuceneFacetCollectorMetaBatchProducerFactory {
       LuceneIndexSearcher searcher,
       FacetsCollector collector,
       Optional<FieldPath> returnScope,
-      Optional<NamedExecutorService> concurrentSearchExecutor)
+      Optional<NamedExecutorService> concurrentSearchExecutor,
+      boolean deduplicateByRoot)
       throws IOException, InterruptedException, InvalidQueryException {
     List<LuceneMetaBucketProducer> result = new ArrayList<>();
     Optional<ExplainTimings> facetTimings =
@@ -225,6 +236,16 @@ public class LuceneFacetCollectorMetaBatchProducerFactory {
     }
 
     var tokenFacetsStateCache = searcher.getTokenFacetsStateCache().get();
+
+    // Create a BitSetProducer for root document identification when deduplicating
+    BitSetProducer rootBitSetProducer =
+        deduplicateByRoot
+            ? new QueryBitSetProducer(
+                new TermQuery(
+                    new Term(
+                        FieldName.MetaField.EMBEDDED_ROOT.getLuceneFieldName(),
+                        FieldValue.EMBEDDED_ROOT_FIELD_VALUE)))
+            : null;
 
     for (var entry : facetDefinitions.entrySet()) {
       var lucenePath =
@@ -245,9 +266,13 @@ public class LuceneFacetCollectorMetaBatchProducerFactory {
         counts =
             concurrentSearchExecutor.isPresent()
                 ? new com.xgen.mongot.index.lucene.facet.ConcurrentSortedSetDocValuesFacetCounts(
-                    fieldState.get(), collector, concurrentSearchExecutor.get())
+                    fieldState.get(),
+                    collector,
+                    concurrentSearchExecutor.get(),
+                    deduplicateByRoot,
+                    rootBitSetProducer)
                 : new com.xgen.mongot.index.lucene.facet.SortedSetDocValuesFacetCounts(
-                    fieldState.get(), collector);
+                    fieldState.get(), collector, deduplicateByRoot, rootBitSetProducer);
       }
 
       Optional<FacetResult> facetResult = Optional.ofNullable(counts.getAllChildren(lucenePath));

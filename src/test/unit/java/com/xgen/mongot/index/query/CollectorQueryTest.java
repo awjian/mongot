@@ -54,6 +54,7 @@ public class CollectorQueryTest {
           withCount(),
           withReturnStoredSource(),
           withReturnStoredSourceAndReturnScope(),
+          withReturnScopeCountRoot(),
           withScoreDetails(),
           withTracking(),
           withSearchNodePreference());
@@ -173,6 +174,25 @@ public class CollectorQueryTest {
                       .build())
               .returnStoredSource(true)
               .returnScope(new ReturnScope(FieldPath.parse("my-scope")))
+              .build());
+    }
+
+    private static BsonDeserializationTestSuite.ValidSpec<Query> withReturnScopeCountRoot() {
+      return BsonDeserializationTestSuite.TestSpec.valid(
+          "with returnScope count root",
+          CollectorQueryBuilder.builder()
+              .collector(
+                  CollectorBuilder.facet()
+                      .operator(OperatorBuilder.text().path("review").query("good").build())
+                      .facetDefinitions(
+                          Map.of(
+                              "directorFacet",
+                              FacetDefinitionBuilder.string().path("director").build()))
+                      .build())
+              .returnStoredSource(true)
+              .returnScope(
+                  new ReturnScope(
+                      FieldPath.parse("branches.branchCRD"), ReturnScope.CountMode.ROOT))
               .build());
     }
 
