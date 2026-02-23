@@ -153,6 +153,7 @@ java_library(
         "@maven//:org_apache_lucene_lucene_backward_codecs",  # keep: required to read indices with legacy codecs
         "@maven//:org_apache_lucene_lucene_core",
         "@maven//:org_apache_lucene_lucene_facet",
+        "@maven//:org_apache_lucene_lucene_join",
         "@maven//:org_apache_lucene_lucene_highlighter",
         "@maven//:org_apache_lucene_lucene_sandbox",
         "@maven//:org_mongodb_bson",

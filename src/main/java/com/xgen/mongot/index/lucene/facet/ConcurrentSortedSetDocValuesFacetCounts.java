@@ -1,10 +1,13 @@
 package com.xgen.mongot.index.lucene.facet;
 
+import com.google.errorprone.annotations.Var;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.PrimitiveIterator;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -29,6 +32,8 @@ import org.apache.lucene.index.SortedSetDocValues;
 import org.apache.lucene.search.ConjunctionUtils;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.MatchAllDocsQuery;
+import org.apache.lucene.search.join.BitSetProducer;
+import org.apache.lucene.util.BitSet;
 import org.apache.lucene.util.Bits;
 import org.apache.lucene.util.IOUtils;
 import org.apache.lucene.util.LongValues;
@@ -47,6 +52,8 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
 
   final ExecutorService exec;
   final AtomicIntegerArray counts;
+  private final boolean deduplicateByRoot;
+  @Nullable private final BitSetProducer rootBitSetProducer;
 
   /**
    * Returns all facet counts, same result as searching on {@link MatchAllDocsQuery} but faster.
@@ -55,8 +62,25 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
   public ConcurrentSortedSetDocValuesFacetCounts(
       SortedSetDocValuesReaderState state, FacetsCollector hits, ExecutorService exec)
       throws IOException, InterruptedException {
+    this(state, hits, exec, false, null);
+  }
+
+  /**
+   * Counts all facet dimensions across the provided hits, optionally deduplicating by root
+   * document. When {@code deduplicateByRoot} is true, each root document contributes at most one
+   * count per facet ordinal.
+   */
+  public ConcurrentSortedSetDocValuesFacetCounts(
+      SortedSetDocValuesReaderState state,
+      FacetsCollector hits,
+      ExecutorService exec,
+      boolean deduplicateByRoot,
+      @Nullable BitSetProducer rootBitSetProducer)
+      throws IOException, InterruptedException {
     super(state);
     this.exec = exec;
+    this.deduplicateByRoot = deduplicateByRoot;
+    this.rootBitSetProducer = rootBitSetProducer;
     this.counts = new AtomicIntegerArray(state.getSize());
     if (hits == null) {
       // browse only
@@ -83,20 +107,45 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
 
   private class CountOneSegment implements Callable<Void> {
     final LeafReader leafReader;
+    final LeafReaderContext leafContext;
     @Nullable final MatchingDocs hits;
     @Nullable final OrdinalMap ordinalMap;
     final int segOrd;
 
     public CountOneSegment(
-        LeafReader leafReader,
+        LeafReaderContext leafContext,
         @Nullable MatchingDocs hits,
         @Nullable OrdinalMap ordinalMap,
         int segOrd) {
-      assert leafReader != null;
-      this.leafReader = leafReader;
+      assert leafContext != null;
+      this.leafContext = leafContext;
+      this.leafReader = leafContext.reader();
       this.hits = hits;
       this.ordinalMap = ordinalMap;
       this.segOrd = segOrd;
+    }
+
+    private boolean shouldCount(
+        int doc, int ordinal, @Nullable BitSet rootBits, @Nullable Set<Long> seenRootOrdPairs) {
+      if (rootBits == null || seenRootOrdPairs == null) {
+        return true;
+      }
+      int rootDocId = rootBits.nextSetBit(doc);
+      if (rootDocId == DocIdSetIterator.NO_MORE_DOCS) {
+        return true;
+      }
+      long key = ((long) rootDocId << 32) | (ordinal & 0xFFFFFFFFL);
+      return seenRootOrdPairs.add(key);
+    }
+
+    private void incrementIfShould(
+        int doc,
+        int ordinal,
+        @Nullable BitSet rootBits,
+        @Nullable Set<Long> seenRootOrdPairs) {
+      if (shouldCount(doc, ordinal, rootBits, seenRootOrdPairs)) {
+        ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(ordinal);
+      }
     }
 
     @Override
@@ -128,6 +177,17 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
             ConjunctionUtils.intersectIterators(Arrays.asList(this.hits.bits.iterator(), valuesIt));
       }
 
+      // When deduplicating by root, track which (rootDocId, ordinal) pairs we've already counted
+      @Var BitSet rootBits = null;
+      @Var Set<Long> seenRootOrdPairs = null;
+      if (ConcurrentSortedSetDocValuesFacetCounts.this.deduplicateByRoot
+          && ConcurrentSortedSetDocValuesFacetCounts.this.rootBitSetProducer != null) {
+        rootBits =
+            ConcurrentSortedSetDocValuesFacetCounts.this.rootBitSetProducer.getBitSet(
+                this.leafContext);
+        seenRootOrdPairs = new HashSet<>();
+      }
+
       if (this.ordinalMap != null) {
         LongValues ordMap = this.ordinalMap.getGlobalOrds(this.segOrd);
 
@@ -140,15 +200,15 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
               for (int doc = singleValues.nextDoc();
                   doc != DocIdSetIterator.NO_MORE_DOCS;
                   doc = singleValues.nextDoc()) {
-                ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(
-                    (int) ordMap.get(singleValues.ordValue()));
+                incrementIfShould(
+                    doc, (int) ordMap.get(singleValues.ordValue()), rootBits, seenRootOrdPairs);
               }
             } else {
               for (int doc = it.nextDoc();
                   doc != DocIdSetIterator.NO_MORE_DOCS;
                   doc = it.nextDoc()) {
-                ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(
-                    (int) ordMap.get(singleValues.ordValue()));
+                incrementIfShould(
+                    doc, (int) ordMap.get(singleValues.ordValue()), rootBits, seenRootOrdPairs);
               }
             }
           } else {
@@ -158,8 +218,7 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
                   doc = multiValues.nextDoc()) {
                 for (int i = 0; i < multiValues.docValueCount(); i++) {
                   int term = (int) multiValues.nextOrd();
-                  ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(
-                      (int) ordMap.get(term));
+                  incrementIfShould(doc, (int) ordMap.get(term), rootBits, seenRootOrdPairs);
                 }
               }
             } else {
@@ -168,58 +227,80 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
                   doc = it.nextDoc()) {
                 for (int i = 0; i < multiValues.docValueCount(); i++) {
                   int term = (int) multiValues.nextOrd();
-                  ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(
-                      (int) ordMap.get(term));
+                  incrementIfShould(doc, (int) ordMap.get(term), rootBits, seenRootOrdPairs);
                 }
               }
             }
           }
         } else {
-
-          // First count in seg-ord space:
-          int[] segCounts = new int[numSegOrds];
-          if (singleValues != null) {
-            if (singleValues == it) {
-              for (int doc = singleValues.nextDoc();
+          if (ConcurrentSortedSetDocValuesFacetCounts.this.deduplicateByRoot
+              && rootBits != null
+              && seenRootOrdPairs != null) {
+            // When deduplicating, we can't use the dense segCounts optimization because
+            // we need per-doc root dedup. Fall back to inline remapping.
+            if (singleValues != null) {
+              for (int doc = it.nextDoc();
                   doc != DocIdSetIterator.NO_MORE_DOCS;
-                  doc = singleValues.nextDoc()) {
-                segCounts[singleValues.ordValue()]++;
+                  doc = it.nextDoc()) {
+                incrementIfShould(
+                    doc, (int) ordMap.get(singleValues.ordValue()), rootBits, seenRootOrdPairs);
               }
             } else {
               for (int doc = it.nextDoc();
                   doc != DocIdSetIterator.NO_MORE_DOCS;
                   doc = it.nextDoc()) {
-                segCounts[singleValues.ordValue()]++;
+                for (int i = 0; i < multiValues.docValueCount(); i++) {
+                  int term = (int) multiValues.nextOrd();
+                  incrementIfShould(doc, (int) ordMap.get(term), rootBits, seenRootOrdPairs);
+                }
               }
             }
           } else {
-            if (multiValues == it) {
-              for (int doc = multiValues.nextDoc();
-                  doc != DocIdSetIterator.NO_MORE_DOCS;
-                  doc = multiValues.nextDoc()) {
-                for (int i = 0; i < multiValues.docValueCount(); i++) {
-                  int term = (int) multiValues.nextOrd();
-                  segCounts[term]++;
+            // First count in seg-ord space:
+            int[] segCounts = new int[numSegOrds];
+            if (singleValues != null) {
+              if (singleValues == it) {
+                for (int doc = singleValues.nextDoc();
+                    doc != DocIdSetIterator.NO_MORE_DOCS;
+                    doc = singleValues.nextDoc()) {
+                  segCounts[singleValues.ordValue()]++;
+                }
+              } else {
+                for (int doc = it.nextDoc();
+                    doc != DocIdSetIterator.NO_MORE_DOCS;
+                    doc = it.nextDoc()) {
+                  segCounts[singleValues.ordValue()]++;
                 }
               }
             } else {
-              for (int doc = it.nextDoc();
-                  doc != DocIdSetIterator.NO_MORE_DOCS;
-                  doc = it.nextDoc()) {
-                for (int i = 0; i < multiValues.docValueCount(); i++) {
-                  int term = (int) multiValues.nextOrd();
-                  segCounts[term]++;
+              if (multiValues == it) {
+                for (int doc = multiValues.nextDoc();
+                    doc != DocIdSetIterator.NO_MORE_DOCS;
+                    doc = multiValues.nextDoc()) {
+                  for (int i = 0; i < multiValues.docValueCount(); i++) {
+                    int term = (int) multiValues.nextOrd();
+                    segCounts[term]++;
+                  }
+                }
+              } else {
+                for (int doc = it.nextDoc();
+                    doc != DocIdSetIterator.NO_MORE_DOCS;
+                    doc = it.nextDoc()) {
+                  for (int i = 0; i < multiValues.docValueCount(); i++) {
+                    int term = (int) multiValues.nextOrd();
+                    segCounts[term]++;
+                  }
                 }
               }
             }
-          }
 
-          // Then, migrate to global ords:
-          for (int ord = 0; ord < numSegOrds; ord++) {
-            int count = segCounts[ord];
-            if (count != 0) {
-              ConcurrentSortedSetDocValuesFacetCounts.this.counts.addAndGet(
-                  (int) ordMap.get(ord), count);
+            // Then, migrate to global ords:
+            for (int ord = 0; ord < numSegOrds; ord++) {
+              int count = segCounts[ord];
+              if (count != 0) {
+                ConcurrentSortedSetDocValuesFacetCounts.this.counts.addAndGet(
+                    (int) ordMap.get(ord), count);
+              }
             }
           }
         }
@@ -231,13 +312,11 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
             for (int doc = singleValues.nextDoc();
                 doc != DocIdSetIterator.NO_MORE_DOCS;
                 doc = singleValues.nextDoc()) {
-              ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(
-                  singleValues.ordValue());
+              incrementIfShould(doc, singleValues.ordValue(), rootBits, seenRootOrdPairs);
             }
           } else {
             for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
-              ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(
-                  singleValues.ordValue());
+              incrementIfShould(doc, singleValues.ordValue(), rootBits, seenRootOrdPairs);
             }
           }
         } else {
@@ -247,14 +326,14 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
                 doc = multiValues.nextDoc()) {
               for (int i = 0; i < multiValues.docValueCount(); i++) {
                 int term = (int) multiValues.nextOrd();
-                ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(term);
+                incrementIfShould(doc, term, rootBits, seenRootOrdPairs);
               }
             }
           } else {
             for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
               for (int i = 0; i < multiValues.docValueCount(); i++) {
                 int term = (int) multiValues.nextOrd();
-                ConcurrentSortedSetDocValuesFacetCounts.this.counts.incrementAndGet(term);
+                incrementIfShould(doc, term, rootBits, seenRootOrdPairs);
               }
             }
           }
@@ -292,7 +371,7 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
 
       results.add(
           this.exec.submit(
-              new CountOneSegment(hits.context.reader(), hits, ordinalMap, hits.context.ord)));
+              new CountOneSegment(hits.context, hits, ordinalMap, hits.context.ord)));
     }
 
     for (Future<Void> result : results) {
@@ -320,7 +399,7 @@ public class ConcurrentSortedSetDocValuesFacetCounts extends AbstractSortedSetDo
 
     for (LeafReaderContext context : this.state.getReader().leaves()) {
       results.add(
-          this.exec.submit(new CountOneSegment(context.reader(), null, ordinalMap, context.ord)));
+          this.exec.submit(new CountOneSegment(context, null, ordinalMap, context.ord)));
     }
 
     for (Future<Void> result : results) {

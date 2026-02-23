@@ -120,8 +120,10 @@ public sealed interface SearchQuery extends Query permits CollectorQuery, Operat
 
     validateReturnScopeAndStoredSource(
         parser, returnScope.unwrap(), returnStoredSource.unwrap(), queryOptimizationFlags);
+    validateRootMode(parser, returnScope.unwrap(), sortSpec);
 
     if (operator.isPresent()) {
+      validateRootCountMode(parser, returnScope.unwrap(), false);
       validateKnnBetaOperator(operator.get(), parser);
       validateVectorSearchOperator(operator.get(), parser);
 
@@ -144,6 +146,7 @@ public sealed interface SearchQuery extends Query permits CollectorQuery, Operat
     }
 
     if (collector.isPresent()) {
+      validateRootCountMode(parser, returnScope.unwrap(), true);
       return new CollectorQuery(
           collector.get(),
           parser.getField(Query.Fields.INDEX).unwrap(),
@@ -296,6 +299,38 @@ public sealed interface SearchQuery extends Query permits CollectorQuery, Operat
               String.format(
                   "Set %s to true if %s is non-empty",
                   Fields.STORED_SOURCE.getName(), Fields.RETURN_SCOPE.getName()));
+    }
+  }
+
+  private static void validateRootCountMode(
+      DocumentParser parser,
+      Optional<ReturnScope> returnScope,
+      boolean isCollectorQuery)
+      throws BsonParseException {
+    if (returnScope.isEmpty() || !returnScope.get().isRootCount()) {
+      return;
+    }
+    if (!isCollectorQuery) {
+      parser
+          .getContext()
+          .handleSemanticError(
+              "returnScope count mode 'root' is only supported with a collector (facet) query");
+    }
+  }
+
+  private static void validateRootMode(
+      DocumentParser parser,
+      Optional<ReturnScope> returnScope,
+      Optional<SortSpec> sortSpec)
+      throws BsonParseException {
+    if (returnScope.isEmpty() || !returnScope.get().isRootMode()) {
+      return;
+    }
+    if (sortSpec.isEmpty()) {
+      parser
+          .getContext()
+          .handleSemanticError(
+              "returnScope mode 'root' requires a sort to be specified");
     }
   }
 }

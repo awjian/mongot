@@ -349,7 +349,8 @@ public class TestLuceneSearchBatchProducer {
             Optional.empty(),
             false,
             resultFactory,
-            0);
+            0,
+            false);
     // On the first batch, we register only that we received a limit hint
     executeAndGetNextBatch(producer, CursorConfig.DEFAULT_BSON_SIZE_SOFT_LIMIT, cursorOptions);
     Assert.assertEquals(1, updater.getExtractableLimitQueryCounter().count(), 0);
@@ -550,7 +551,8 @@ public class TestLuceneSearchBatchProducer {
         seqToken,
         false,
         SearchResult::new,
-        0);
+        0,
+        false);
   }
 
   @Theory
@@ -711,7 +713,8 @@ public class TestLuceneSearchBatchProducer {
         Optional.empty(),
         false,
         resultFactory,
-        indexPartitionId);
+        indexPartitionId,
+        false);
   }
 
   // Convenient method when indexPartitionId is 0.
@@ -758,7 +761,8 @@ public class TestLuceneSearchBatchProducer {
         Optional.empty(),
         true,
         resultFactory,
-        0);
+        0,
+        false);
   }
 
   private static LuceneIndexSearcherReference getSearcherRef() throws IOException {

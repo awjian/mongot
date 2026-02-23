@@ -110,6 +110,21 @@
           "query": "godfather"
         }
       }
+    },
+    {
+      "description": "with returnScope mode root and sort",
+      "value": {
+        "text": {
+          "path": "branches.branchCRD",
+          "query": "123"
+        },
+        "returnStoredSource": true,
+        "sort": { "branches.start_date": 1 },
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
+        }
+      }
     }
   ],
   "invalid": [
@@ -173,6 +188,20 @@
         "text": {
           "path": "title",
           "query": "godfather"
+        }
+      }
+    },
+    {
+      "description": "with returnScope mode root but no sort",
+      "value": {
+        "text": {
+          "path": "branches.branchCRD",
+          "query": "123"
+        },
+        "returnStoredSource": true,
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
         }
       }
     }

@@ -218,6 +218,55 @@
           }
         }
       }
+    },
+    {
+      "description": "with returnScope count root",
+      "value": {
+        "facet": {
+          "operator": {
+            "text": {
+              "path": "review",
+              "query": "good"
+            }
+          },
+          "facets": {
+            "directorFacet": {
+              "type": "string",
+              "path": "director"
+            }
+          }
+        },
+        "returnStoredSource": true,
+        "returnScope": {
+          "path": "branches.branchCRD",
+          "count": "root"
+        }
+      }
+    },
+    {
+      "description": "with returnScope mode root and sort",
+      "value": {
+        "facet": {
+          "operator": {
+            "text": {
+              "path": "branches.branchCRD",
+              "query": "123"
+            }
+          },
+          "facets": {
+            "directorFacet": {
+              "type": "string",
+              "path": "director"
+            }
+          }
+        },
+        "returnStoredSource": true,
+        "sort": { "branches.start_date": 1 },
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
+        }
+      }
     }
   ],
   "invalid": [
@@ -359,6 +408,30 @@
               ]
             }
           }
+        }
+      }
+    },
+    {
+      "description": "with returnScope mode root but no sort",
+      "value": {
+        "facet": {
+          "operator": {
+            "text": {
+              "path": "branches.branchCRD",
+              "query": "123"
+            }
+          },
+          "facets": {
+            "directorFacet": {
+              "type": "string",
+              "path": "director"
+            }
+          }
+        },
+        "returnStoredSource": true,
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
         }
       }
     }

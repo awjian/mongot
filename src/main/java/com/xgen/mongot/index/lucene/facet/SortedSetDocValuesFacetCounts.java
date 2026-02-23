@@ -21,9 +21,11 @@ import com.google.errorprone.annotations.Var;
 import com.xgen.mongot.util.Check;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.PrimitiveIterator;
+import java.util.Set;
 import java.util.stream.IntStream;
 import javax.annotation.Nullable;
 import org.apache.lucene.facet.FacetUtils;
@@ -33,6 +35,7 @@ import org.apache.lucene.facet.sortedset.SortedSetDocValuesReaderState;
 import org.apache.lucene.index.DocValues;
 import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.LeafReader;
+import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.MultiDocValues;
 import org.apache.lucene.index.MultiDocValues.MultiSortedSetDocValues;
 import org.apache.lucene.index.OrdinalMap;
@@ -43,6 +46,8 @@ import org.apache.lucene.internal.hppc.IntCursor;
 import org.apache.lucene.internal.hppc.IntIntHashMap;
 import org.apache.lucene.search.ConjunctionUtils;
 import org.apache.lucene.search.DocIdSetIterator;
+import org.apache.lucene.search.join.BitSetProducer;
+import org.apache.lucene.util.BitSet;
 import org.apache.lucene.util.Bits;
 import org.apache.lucene.util.LongValues;
 
@@ -56,11 +61,29 @@ public class SortedSetDocValuesFacetCounts extends AbstractSortedSetDocValuesFac
   @Nullable int[] denseCounts;
   @Nullable private IntIntHashMap sparseCounts;
   private final int cardinality;
+  private final boolean deduplicateByRoot;
+  @Nullable private final BitSetProducer rootBitSetProducer;
 
   /** Counts all facet dimensions across the provided hits. */
   public SortedSetDocValuesFacetCounts(SortedSetDocValuesReaderState state, FacetsCollector hits)
       throws IOException {
+    this(state, hits, false, null);
+  }
+
+  /**
+   * Counts all facet dimensions across the provided hits, optionally deduplicating by root
+   * document. When {@code deduplicateByRoot} is true, each root document contributes at most one
+   * count per facet ordinal, even if multiple child documents share the same value.
+   */
+  public SortedSetDocValuesFacetCounts(
+      SortedSetDocValuesReaderState state,
+      FacetsCollector hits,
+      boolean deduplicateByRoot,
+      @Nullable BitSetProducer rootBitSetProducer)
+      throws IOException {
     super(state);
+    this.deduplicateByRoot = deduplicateByRoot;
+    this.rootBitSetProducer = rootBitSetProducer;
     this.cardinality = (int) this.dv.getValueCount();
     initializeCounts(hits.getMatchingDocs());
   }
@@ -139,7 +162,7 @@ public class SortedSetDocValuesFacetCounts extends AbstractSortedSetDocValuesFac
 
   private void countOneSegment(
       @Nullable OrdinalMap ordinalMap,
-      LeafReader reader,
+      LeafReaderContext leafContext,
       int segOrd,
       @Nullable MatchingDocs hits,
       @Nullable Bits liveDocs)
@@ -148,6 +171,7 @@ public class SortedSetDocValuesFacetCounts extends AbstractSortedSetDocValuesFac
       return;
     }
 
+    LeafReader reader = leafContext.reader();
     SortedSetDocValues multiValues = DocValues.getSortedSet(reader, this.field);
     if (multiValues == null) {
       // nothing to count
@@ -171,18 +195,31 @@ public class SortedSetDocValuesFacetCounts extends AbstractSortedSetDocValuesFac
       it = ConjunctionUtils.intersectIterators(Arrays.asList(hits.bits.iterator(), valuesIt));
     }
 
+    // When deduplicating by root, track which (rootDocId, ordinal) pairs we've already counted
+    @Var BitSet rootBits = null;
+    @Var Set<Long> seenRootOrdPairs = null;
+    if (this.deduplicateByRoot && this.rootBitSetProducer != null) {
+      rootBits = this.rootBitSetProducer.getBitSet(leafContext);
+      seenRootOrdPairs = new HashSet<>();
+    }
+
     if (ordinalMap == null) {
       // If there's no ordinal map we don't need to map segment ordinals to globals, so counting
       // is very straight-forward:
       if (singleValues != null) {
         for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
-          increment(singleValues.ordValue());
+          int ord = singleValues.ordValue();
+          if (shouldCount(doc, ord, rootBits, seenRootOrdPairs)) {
+            increment(ord);
+          }
         }
       } else {
         for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
           for (int i = 0; i < multiValues.docValueCount(); i++) {
             int term = (int) multiValues.nextOrd();
-            increment(term);
+            if (shouldCount(doc, term, rootBits, seenRootOrdPairs)) {
+              increment(term);
+            }
           }
         }
       }
@@ -197,44 +234,98 @@ public class SortedSetDocValuesFacetCounts extends AbstractSortedSetDocValuesFac
         // Remap every ord to global ord as we iterate:
         if (singleValues != null) {
           for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
-            increment((int) ordMap.get(singleValues.ordValue()));
+            int globalOrd = (int) ordMap.get(singleValues.ordValue());
+            if (shouldCount(doc, globalOrd, rootBits, seenRootOrdPairs)) {
+              increment(globalOrd);
+            }
           }
         } else {
           for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
             for (int i = 0; i < multiValues.docValueCount(); i++) {
               int term = (int) multiValues.nextOrd();
-              increment((int) ordMap.get(term));
+              int globalOrd = (int) ordMap.get(term);
+              if (shouldCount(doc, globalOrd, rootBits, seenRootOrdPairs)) {
+                increment(globalOrd);
+              }
             }
           }
         }
       } else {
-        // First count in seg-ord space.
-        // At this point, we're either counting all ordinals or our heuristic suggests that
-        // we expect to visit a large percentage of the unique ordinals (lots of hits relative
-        // to the segment cardinality), so we count the segment densely:
-        int[] segCounts = new int[segmentCardinality];
-        if (singleValues != null) {
-          for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
-            segCounts[singleValues.ordValue()]++;
-          }
-        } else {
-          for (int doc = it.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = it.nextDoc()) {
-            for (int i = 0; i < multiValues.docValueCount(); i++) {
-              int term = (int) multiValues.nextOrd();
-              segCounts[term]++;
+        if (this.deduplicateByRoot && rootBits != null && seenRootOrdPairs != null) {
+          // When deduplicating, we can't use the dense segCounts optimization because
+          // we need per-doc root dedup. Fall back to inline remapping.
+          if (singleValues != null) {
+            for (int doc = it.nextDoc();
+                doc != DocIdSetIterator.NO_MORE_DOCS;
+                doc = it.nextDoc()) {
+              int globalOrd = (int) ordMap.get(singleValues.ordValue());
+              if (shouldCount(doc, globalOrd, rootBits, seenRootOrdPairs)) {
+                increment(globalOrd);
+              }
+            }
+          } else {
+            for (int doc = it.nextDoc();
+                doc != DocIdSetIterator.NO_MORE_DOCS;
+                doc = it.nextDoc()) {
+              for (int i = 0; i < multiValues.docValueCount(); i++) {
+                int term = (int) multiValues.nextOrd();
+                int globalOrd = (int) ordMap.get(term);
+                if (shouldCount(doc, globalOrd, rootBits, seenRootOrdPairs)) {
+                  increment(globalOrd);
+                }
+              }
             }
           }
-        }
+        } else {
+          // First count in seg-ord space.
+          // At this point, we're either counting all ordinals or our heuristic suggests that
+          // we expect to visit a large percentage of the unique ordinals (lots of hits relative
+          // to the segment cardinality), so we count the segment densely:
+          int[] segCounts = new int[segmentCardinality];
+          if (singleValues != null) {
+            for (int doc = it.nextDoc();
+                doc != DocIdSetIterator.NO_MORE_DOCS;
+                doc = it.nextDoc()) {
+              segCounts[singleValues.ordValue()]++;
+            }
+          } else {
+            for (int doc = it.nextDoc();
+                doc != DocIdSetIterator.NO_MORE_DOCS;
+                doc = it.nextDoc()) {
+              for (int i = 0; i < multiValues.docValueCount(); i++) {
+                int term = (int) multiValues.nextOrd();
+                segCounts[term]++;
+              }
+            }
+          }
 
-        // Then, migrate to global ords:
-        for (int ord = 0; ord < segmentCardinality; ord++) {
-          int count = segCounts[ord];
-          if (count != 0) {
-            increment((int) ordMap.get(ord), count);
+          // Then, migrate to global ords:
+          for (int ord = 0; ord < segmentCardinality; ord++) {
+            int count = segCounts[ord];
+            if (count != 0) {
+              increment((int) ordMap.get(ord), count);
+            }
           }
         }
       }
     }
+  }
+
+  /**
+   * Returns true if this (doc, ordinal) combination should be counted. When deduplicating by root,
+   * returns true only if this root document hasn't already been counted for this ordinal.
+   */
+  private static boolean shouldCount(
+      int doc, int ordinal, @Nullable BitSet rootBits, @Nullable Set<Long> seenRootOrdPairs) {
+    if (rootBits == null || seenRootOrdPairs == null) {
+      return true;
+    }
+    int rootDocId = rootBits.nextSetBit(doc);
+    if (rootDocId == DocIdSetIterator.NO_MORE_DOCS) {
+      return true;
+    }
+    long key = ((long) rootDocId << 32) | (ordinal & 0xFFFFFFFFL);
+    return seenRootOrdPairs.add(key);
   }
 
   /** Does all the "real work" of tallying up the counts. */
@@ -259,7 +350,7 @@ public class SortedSetDocValuesFacetCounts extends AbstractSortedSetDocValuesFac
                 + "every time you open a new IndexReader");
       }
 
-      countOneSegment(ordinalMap, hits.context.reader(), hits.context.ord, hits, null);
+      countOneSegment(ordinalMap, hits.context, hits.context.ord, hits, null);
     }
   }
 
