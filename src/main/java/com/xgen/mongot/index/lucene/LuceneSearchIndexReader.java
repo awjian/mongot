@@ -1230,6 +1230,8 @@ public class LuceneSearchIndexReader implements SearchIndexReader {
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags) {
 
+    boolean collapseByRoot =
+        query.returnScope().map(ReturnScope::isRootMode).orElse(false);
     var spec = new ProjectSpec(query.returnStoredSource(), this.indexDefinition.getStoredSource());
     return new MeteredBatchProducer(
         queryOptimizationFlags.omitSearchDocumentResults()
@@ -1252,7 +1254,8 @@ public class LuceneSearchIndexReader implements SearchIndexReader {
                 query.pagination().map(Pagination::sequenceToken),
                 query.returnScope().isPresent(),
                 SearchResult::new,
-                this.indexPartitionId),
+                this.indexPartitionId,
+                collapseByRoot),
         this.queryingMetricsUpdater);
   }
 
@@ -1280,7 +1283,8 @@ public class LuceneSearchIndexReader implements SearchIndexReader {
             Optional.empty(),
             false,
             VectorSearchResult::create,
-            this.indexPartitionId),
+            this.indexPartitionId,
+            false),
         this.queryingMetricsUpdater);
   }
 

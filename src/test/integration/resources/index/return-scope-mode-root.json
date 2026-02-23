@@ -1,0 +1,230 @@
+{
+  "tests": [
+    {
+      "name": "returnScope-mode-root-basic",
+      "description": "Basic returnScope mode root with sort - collapses embedded document results to root documents sorted by best child value",
+      "index": {
+        "mappings": {
+          "dynamic": false,
+          "fields": {
+            "branches": {
+              "type": "embeddedDocuments",
+              "dynamic": false,
+              "fields": {
+                "branchCRD": {
+                  "type": "string"
+                },
+                "start_date": {
+                  "type": "date"
+                }
+              }
+            }
+          }
+        },
+        "storedSource": {
+          "include": ["branches.branchCRD", "branches.start_date"]
+        }
+      },
+      "documents": [
+        {
+          "_id": 1,
+          "personId": "X",
+          "branches": [
+            { "branchCRD": "123", "start_date": { "$date": "2019-06-15T00:00:00Z" } },
+            { "branchCRD": "456", "start_date": { "$date": "2020-01-01T00:00:00Z" } }
+          ]
+        },
+        {
+          "_id": 2,
+          "personId": "Y",
+          "branches": [
+            { "branchCRD": "123", "start_date": { "$date": "2018-11-20T00:00:00Z" } },
+            { "branchCRD": "123", "start_date": { "$date": "2021-03-10T00:00:00Z" } }
+          ]
+        },
+        {
+          "_id": 3,
+          "personId": "Z",
+          "branches": [
+            { "branchCRD": "789", "start_date": { "$date": "2017-01-01T00:00:00Z" } }
+          ]
+        }
+      ],
+      "query": {
+        "text": {
+          "path": "branches.branchCRD",
+          "query": "123"
+        },
+        "returnStoredSource": true,
+        "sort": { "branches.start_date": 1 },
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
+        }
+      },
+      "result": {
+        "valid": true,
+        "results": [
+          {
+            "_id": 2,
+            "$searchRootDocumentId": 2
+          },
+          {
+            "_id": 1,
+            "$searchRootDocumentId": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "returnScope-mode-root-descending-sort",
+      "description": "returnScope mode root with descending sort - root with latest start_date comes first",
+      "basedOnTestSpec": "returnScope-mode-root-basic",
+      "query": {
+        "text": {
+          "path": "branches.branchCRD",
+          "query": "123"
+        },
+        "returnStoredSource": true,
+        "sort": { "branches.start_date": -1 },
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
+        }
+      },
+      "result": {
+        "valid": true,
+        "results": [
+          {
+            "_id": 2,
+            "$searchRootDocumentId": 2
+          },
+          {
+            "_id": 1,
+            "$searchRootDocumentId": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "returnScope-mode-root-single-match-per-root",
+      "description": "returnScope mode root where each root has exactly one matching child - no dedup needed",
+      "basedOnTestSpec": "returnScope-mode-root-basic",
+      "documents": [
+        {
+          "_id": 1,
+          "personId": "X",
+          "branches": [
+            { "branchCRD": "123", "start_date": { "$date": "2019-06-15T00:00:00Z" } },
+            { "branchCRD": "456", "start_date": { "$date": "2020-01-01T00:00:00Z" } }
+          ]
+        },
+        {
+          "_id": 2,
+          "personId": "Y",
+          "branches": [
+            { "branchCRD": "123", "start_date": { "$date": "2018-11-20T00:00:00Z" } },
+            { "branchCRD": "789", "start_date": { "$date": "2021-03-10T00:00:00Z" } }
+          ]
+        }
+      ],
+      "result": {
+        "valid": true,
+        "results": [
+          {
+            "_id": 2,
+            "$searchRootDocumentId": 2
+          },
+          {
+            "_id": 1,
+            "$searchRootDocumentId": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "returnScope-mode-root-no-sort-invalid",
+      "description": "returnScope mode root without sort should fail validation",
+      "basedOnTestSpec": "returnScope-mode-root-basic",
+      "query": {
+        "text": {
+          "path": "branches.branchCRD",
+          "query": "123"
+        },
+        "returnStoredSource": true,
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
+        }
+      },
+      "result": {
+        "valid": false,
+        "errorMessageContains": "returnScope mode 'root' requires a sort to be specified"
+      }
+    },
+    {
+      "name": "returnScope-mode-root-with-count",
+      "description": "returnScope mode root combined with count",
+      "basedOnTestSpec": "returnScope-mode-root-basic",
+      "query": {
+        "text": {
+          "path": "branches.branchCRD",
+          "query": "123"
+        },
+        "returnStoredSource": true,
+        "sort": { "branches.start_date": 1 },
+        "count": {
+          "type": "total"
+        },
+        "returnScope": {
+          "path": "branches",
+          "mode": "root"
+        }
+      },
+      "result": {
+        "valid": true,
+        "results": [
+          {
+            "_id": 2,
+            "$searchRootDocumentId": 2
+          },
+          {
+            "_id": 1,
+            "$searchRootDocumentId": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "returnScope-mode-root-with-count-root",
+      "description": "returnScope mode root combined with count root - both dedup and root count",
+      "basedOnTestSpec": "returnScope-mode-root-basic",
+      "query": {
+        "text": {
+          "path": "branches.branchCRD",
+          "query": "123"
+        },
+        "returnStoredSource": true,
+        "sort": { "branches.start_date": 1 },
+        "returnScope": {
+          "path": "branches",
+          "count": "root",
+          "mode": "root"
+        }
+      },
+      "result": {
+        "valid": true,
+        "results": [
+          {
+            "_id": 2,
+            "$searchRootDocumentId": 2
+          },
+          {
+            "_id": 1,
+            "$searchRootDocumentId": 1
+          }
+        ]
+      }
+    }
+  ]
+}

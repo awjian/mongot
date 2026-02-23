@@ -13,7 +13,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonType;
 import org.bson.BsonValue;
 
-public record ReturnScope(FieldPath path, CountMode countMode) implements Encodable {
+public record ReturnScope(FieldPath path, CountMode countMode, Mode mode) implements Encodable {
 
   public enum CountMode {
     DEFAULT,
@@ -40,9 +40,39 @@ public record ReturnScope(FieldPath path, CountMode countMode) implements Encoda
     }
   }
 
-  /** Convenience constructor defaulting countMode to DEFAULT. */
+  public enum Mode {
+    DEFAULT,
+    ROOT;
+
+    private static Mode parse(BsonParseContext context, BsonValue value)
+        throws BsonParseException {
+      if (value.getBsonType() != BsonType.STRING) {
+        return context.handleUnexpectedType("string", value.getBsonType());
+      }
+      String str = value.asString().getValue();
+      return switch (str) {
+        case "root" -> ROOT;
+        default -> context.handleSemanticError(
+            String.format("Invalid mode '%s'. Supported values: 'root'", str));
+      };
+    }
+
+    private static BsonValue encode(Mode mode) {
+      return switch (mode) {
+        case ROOT -> new BsonString("root");
+        case DEFAULT -> new BsonString("default");
+      };
+    }
+  }
+
+  /** Convenience constructor defaulting countMode and mode to DEFAULT. */
   public ReturnScope(FieldPath path) {
-    this(path, CountMode.DEFAULT);
+    this(path, CountMode.DEFAULT, Mode.DEFAULT);
+  }
+
+  /** Convenience constructor defaulting mode to DEFAULT. */
+  public ReturnScope(FieldPath path, CountMode countMode) {
+    this(path, countMode, Mode.DEFAULT);
   }
 
   static final class Fields {
@@ -53,10 +83,19 @@ public record ReturnScope(FieldPath path, CountMode countMode) implements Encoda
             .classField(CountMode::parse, CountMode::encode)
             .optional()
             .withDefault(CountMode.DEFAULT);
+    static final Field.WithDefault<Mode> MODE =
+        Field.builder("mode")
+            .classField(Mode::parse, Mode::encode)
+            .optional()
+            .withDefault(Mode.DEFAULT);
   }
 
   public boolean isRootCount() {
     return countMode == CountMode.ROOT;
+  }
+
+  public boolean isRootMode() {
+    return mode == Mode.ROOT;
   }
 
   @Override
@@ -64,12 +103,14 @@ public record ReturnScope(FieldPath path, CountMode countMode) implements Encoda
     return BsonDocumentBuilder.builder()
         .field(Fields.PATH, this.path)
         .fieldOmitDefaultValue(Fields.COUNT, this.countMode)
+        .fieldOmitDefaultValue(Fields.MODE, this.mode)
         .build();
   }
 
   public static ReturnScope fromBson(DocumentParser parser) throws BsonParseException {
     return new ReturnScope(
         parser.getField(Fields.PATH).unwrap(),
-        parser.getField(Fields.COUNT).unwrap());
+        parser.getField(Fields.COUNT).unwrap(),
+        parser.getField(Fields.MODE).unwrap());
   }
 }

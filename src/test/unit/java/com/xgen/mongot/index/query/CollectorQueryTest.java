@@ -3,7 +3,11 @@ package com.xgen.mongot.index.query;
 import static com.xgen.testing.BsonDeserializationTestSuite.fromRootDocument;
 import static com.xgen.testing.BsonSerializationTestSuite.fromEncodable;
 
+import com.google.common.collect.ImmutableList;
 import com.xgen.mongot.index.query.counts.Count;
+import com.xgen.mongot.index.query.sort.MongotSortField;
+import com.xgen.mongot.index.query.sort.Sort;
+import com.xgen.mongot.index.query.sort.UserFieldSortOptions;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.testing.BsonDeserializationTestSuite;
 import com.xgen.testing.BsonSerializationTestSuite;
@@ -57,7 +61,8 @@ public class CollectorQueryTest {
           withReturnScopeCountRoot(),
           withScoreDetails(),
           withTracking(),
-          withSearchNodePreference());
+          withSearchNodePreference(),
+          withReturnScopeModeRoot());
     }
 
     @Test
@@ -259,6 +264,37 @@ public class CollectorQueryTest {
                                   .build()))
                       .build())
               .returnStoredSource(false)
+              .build());
+    }
+
+    private static BsonDeserializationTestSuite.ValidSpec<Query> withReturnScopeModeRoot() {
+      return BsonDeserializationTestSuite.TestSpec.valid(
+          "with returnScope mode root and sort",
+          CollectorQueryBuilder.builder()
+              .collector(
+                  CollectorBuilder.facet()
+                      .operator(
+                          OperatorBuilder.text()
+                              .path("branches.branchCRD")
+                              .query("123")
+                              .build())
+                      .facetDefinitions(
+                          Map.of(
+                              "directorFacet",
+                              FacetDefinitionBuilder.string().path("director").build()))
+                      .build())
+              .returnStoredSource(true)
+              .sort(
+                  new Sort(
+                      ImmutableList.of(
+                          new MongotSortField(
+                              FieldPath.parse("branches.start_date"),
+                              UserFieldSortOptions.DEFAULT_ASC))))
+              .returnScope(
+                  new ReturnScope(
+                      FieldPath.parse("branches"),
+                      ReturnScope.CountMode.DEFAULT,
+                      ReturnScope.Mode.ROOT))
               .build());
     }
   }

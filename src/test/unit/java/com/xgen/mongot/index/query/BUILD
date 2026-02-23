@@ -34,6 +34,7 @@ java_test_suite(
         "//src/main/java/com/xgen/testing/mongot/index/query/highlights",
         "//src/main/java/com/xgen/testing/mongot/index/query/operators",
         "//src/main/java/com/xgen/testing/mongot/index/query/operators/mql",
+        "@maven//:com_google_guava_guava",
         "@maven//:junit_junit",
         "@maven//:org_apache_lucene_lucene_core",
         "@maven//:org_mockito_mockito_core",

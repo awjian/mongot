@@ -120,6 +120,7 @@ public sealed interface SearchQuery extends Query permits CollectorQuery, Operat
 
     validateReturnScopeAndStoredSource(
         parser, returnScope.unwrap(), returnStoredSource.unwrap(), queryOptimizationFlags);
+    validateRootMode(parser, returnScope.unwrap(), sortSpec);
 
     if (operator.isPresent()) {
       validateRootCountMode(parser, returnScope.unwrap(), false);
@@ -314,6 +315,22 @@ public sealed interface SearchQuery extends Query permits CollectorQuery, Operat
           .getContext()
           .handleSemanticError(
               "returnScope count mode 'root' is only supported with a collector (facet) query");
+    }
+  }
+
+  private static void validateRootMode(
+      DocumentParser parser,
+      Optional<ReturnScope> returnScope,
+      Optional<SortSpec> sortSpec)
+      throws BsonParseException {
+    if (returnScope.isEmpty() || !returnScope.get().isRootMode()) {
+      return;
+    }
+    if (sortSpec.isEmpty()) {
+      parser
+          .getContext()
+          .handleSemanticError(
+              "returnScope mode 'root' requires a sort to be specified");
     }
   }
 }

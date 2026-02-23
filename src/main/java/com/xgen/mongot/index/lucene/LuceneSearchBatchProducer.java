@@ -30,8 +30,10 @@ import com.xgen.mongot.util.bson.BsonArrayBuilder;
 import com.xgen.mongot.util.timers.InvocationCountingTimer;
 import java.io.IOException;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.apache.lucene.search.FieldDoc;
 import org.apache.lucene.search.IndexSearcher;
@@ -113,6 +115,7 @@ class LuceneSearchBatchProducer implements BatchProducer {
   private Optional<IterValue> lastIterValue;
   private Optional<SearchResultsIter> searchResultsIter;
   private final boolean isReturnScopePresent;
+  private final boolean collapseByRoot;
 
   public LuceneSearchBatchProducer(
       LuceneIndexSearcherReference searcherReference,
@@ -129,7 +132,8 @@ class LuceneSearchBatchProducer implements BatchProducer {
       Optional<SequenceToken> sequenceToken,
       boolean isReturnScopePresent,
       ResultFactory resultFactory,
-      int indexPartitionId) {
+      int indexPartitionId,
+      boolean collapseByRoot) {
     this.searcherReference = searcherReference;
     this.unifiedHighlighter = unifiedHighlighter;
     this.scoreDetailsManager = scoreDetailsManager;
@@ -155,6 +159,7 @@ class LuceneSearchBatchProducer implements BatchProducer {
     this.sequenceToken = sequenceToken;
     this.isReturnScopePresent = isReturnScopePresent;
     this.indexPartitionId = indexPartitionId;
+    this.collapseByRoot = collapseByRoot;
     this.searchResultsIter = Optional.empty();
   }
 
@@ -479,6 +484,7 @@ class LuceneSearchBatchProducer implements BatchProducer {
     private final boolean luceneExhausted;
     private final ProjectStage projectStage;
     private final MetaIdRetriever metaIdRetriever;
+    private final Set<BsonValue> seenRootIds;
     private int documentIndex; // The index of the current value in the scoreDocs array.
     private Optional<IterValue> firstValue; // first value processed by the current iterator
     private Optional<IterValue> currentValue;
@@ -509,6 +515,8 @@ class LuceneSearchBatchProducer implements BatchProducer {
       this.metaIdRetriever =
           MetaIdRetriever.create(
               LuceneSearchBatchProducer.this.searcherReference.getIndexSearcher().getIndexReader());
+      this.seenRootIds =
+          LuceneSearchBatchProducer.this.collapseByRoot ? new HashSet<>() : Set.of();
       updateExhausted();
       maybeUpdate();
     }
@@ -560,8 +568,20 @@ class LuceneSearchBatchProducer implements BatchProducer {
       }
 
       @Var Optional<BsonValue> rootDocumentid = Optional.empty();
-      if (storedSource.isPresent() && LuceneSearchBatchProducer.this.isReturnScopePresent) {
+      if ((storedSource.isPresent() && LuceneSearchBatchProducer.this.isReturnScopePresent)
+          || LuceneSearchBatchProducer.this.collapseByRoot) {
         rootDocumentid = Optional.of(this.metaIdRetriever.getRootMetaId(docId));
+      }
+
+      // Root collapsing: skip child docs whose root was already emitted.
+      if (LuceneSearchBatchProducer.this.collapseByRoot && rootDocumentid.isPresent()) {
+        if (!this.seenRootIds.add(rootDocumentid.get())) {
+          this.currentValue = Optional.empty();
+          this.documentIndex++;
+          updateExhausted();
+          maybeUpdate();
+          return;
+        }
       }
 
       Optional<List<BsonValue>> sortValues =
